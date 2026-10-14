@@ -1,0 +1,7 @@
+build/
+*.o
+*.fs
+*.json
+fpga1d_*.txt
+fpga1d_*.vh
+fig1d_*.png
