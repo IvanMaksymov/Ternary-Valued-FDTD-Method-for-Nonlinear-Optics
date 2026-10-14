@@ -11,7 +11,7 @@ yosys → nextpnr-himbaechel → Apicula → openFPGALoader.
 
 ![third-harmonic generation](doc/thg_convergence.png)
 
-This is the companion to the 2D linear core. That one answered *does the
+This is the companion to the 2D linear core: https://github.com/IvanMaksymov/ternary-fdtd-FPGA. That one answered *does the
 scheme propagate a wave at all in hardware*. This one asks the harder
 question: **can a two-bit field variable carry nonlinear optics**, where
 the answer is not a wave amplitude but a conversion efficiency between
