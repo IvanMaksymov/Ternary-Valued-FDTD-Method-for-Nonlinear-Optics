@@ -74,7 +74,7 @@ truncation puts a periodic sawtooth on the source amplitude; in a Kerr
 medium that mixes with the pump and fills the even bins. The measured
 $2f_0$ suppression was 33.9 dB, 54.4 dB and 35.4 dB at ROM depths of
 10, 12 and 14 bits — **non-monotonic**, because whether a spur lands
-near $2f_0$ is an accident of $\gcd(\text{PHASE\_INC}, 2^k)$.
+near $2f_0$ is an accident of $\gcd(\mathrm{PHASE\_INC}, 2^k)$.
 
 The fix removes the phase accumulator rather than enlarging it. If
 $\lambda$ is a power of two then the steps per source period,
