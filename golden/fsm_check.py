@@ -118,7 +118,10 @@ def main():
 
     def enc(x, e1, e2):
         nonlocal nsat, nwind
-        v = x + (((3 * e1) - e2) >> 1)
+        # symmetric rounded halving, matching srs(.,1) in the C model
+        # and the fb network in tern_encode.v
+        _n = (3 * e1) - e2
+        v = x + (((_n + 1) >> 1) if _n >= 0 else -(((-_n) + 1) >> 1))
         s = (v + M // 2) >> M_LOG if v >= 0 else -((-v + M // 2) >> M_LOG)
         if s > 1:
             s, nsat = 1, nsat + 1

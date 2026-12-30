@@ -119,8 +119,21 @@ if N < 64
     error(["the record is %d samples and the wave only reaches the probe " ...
            "at step %d, so there is nothing to analyse."], Ntot, nz);
 end
-x = state(skip+1:end);
-y = sym(skip+1:end);
+% Snap the analysis window to a whole number of source periods, so the
+% harmonic lines land exactly on FFT bins.  Without this the
+% nearest-bin reading loses a different amount of amplitude at each
+% harmonic and the reported conversion efficiency depends on the window
+% length: measured here at S = 1/256, 32.328 periods gave 18.25 % and
+% 32.270 periods gave 17.43 % for the same data, against 17.02 % when
+% snapped.  LAMBDA/S is an exact integer because LAMBDA is a power of
+% two.
+spp  = round(LAMBDA / S);
+nwin = floor((Ntot - skip) / spp) * spp;
+if nwin >= spp
+    N = nwin;
+end
+x = state(skip+1:skip+N);
+y = sym(skip+1:skip+N);
 periods = N * S / LAMBDA;
 
 printf("------------------------------------------------\n");
@@ -229,10 +242,38 @@ else
 end
 
 % The even-harmonic verdict.  This is the check the physics gives free.
-even_floor = max([amp(2), amp(4), amp(6)]);
-printf("\n  EVEN-HARMONIC CHECK (chi(3) is centrosymmetric: these must\n");
-printf("  be empty, so whatever is in them is the quantisation floor)\n");
-printf("    worst even bin      %.4e  = %.1f dB below the pump\n", ...
+%
+% A SINGLE BIN IS THE WRONG MEASURE OF A NOISE FLOOR.  In the coherent
+% normalisation used above, a broadband component's per-bin amplitude
+% falls as 1/sqrt(N), so a longer record reports a quieter floor for no
+% physical reason; holding the number of PERIODS fixed across an S sweep
+% does not hold N fixed, and reading single bins has already inverted a
+% conclusion once in this project.  Summing |X|^2 over a band of FIXED
+% PHYSICAL WIDTH removes the artefact: the bin count in the band is
+% B*N*S = B*T, constant when T is.  This matches band_noise() in
+% host/plot_thg.py, so the two analysers report the same margin.
+BAND_W = 0.5;                       % band width, in units of f0
+even_floor = 0;
+for k = [2 4 6]
+    lo = (k - BAND_W/2) * f0;
+    hi = (k + BAND_W/2) * f0;
+    m  = (f > lo) & (f < hi);
+    even_floor = max(even_floor, sqrt(sum(Ps(m).^2)));
+end
+if even_floor <= 0
+    % no bins fell in the band -- only possible for a record of under a
+    % few periods.  Fall back to the single-bin reading rather than
+    % taking log10(0) and printing -Inf.
+    even_floor = max([amp(2), amp(4), amp(6)]);
+    printf("    (record too short for a band integral; single bins used)\n");
+end
+printf("\n  EVEN-HARMONIC CHECK -- chi(3) is centrosymmetric and the\n");
+printf("  ROM address is |a|, so these bins carry no signal; what is\n");
+printf("  in them measures the residual departure from odd symmetry\n");
+printf("  -- the quantisation floor together with the small DC offset\n");
+printf("  held by the undrained accumulator -- integrated over a band\n");
+printf("  of fixed physical width.\n");
+printf("    worst even band     %.4e  = %.1f dB below the pump\n", ...
        even_floor, -20*log10(even_floor/amp(1)));
 printf("    third harmonic      %.4e  = %.1f dB ABOVE that floor\n", ...
        amp(3), 20*log10(amp(3)/even_floor));

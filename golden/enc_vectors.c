@@ -38,7 +38,17 @@ int main(int argc, char **argv)
             long v, s, e1n;
             int sat = 0, wind = 0;
 
-            v = x + (((3 * e1) - e2) >> 1);
+            /* MUST track tern_encode() in fdtd1d_golden.c and the fb
+             * network in rtl/tern_encode.v: the feedback halving is a
+             * SYMMETRIC rounded shift, not a bare `>>`, which floors.
+             * This file duplicates the encoder arithmetic so it can be
+             * built without the solver; that duplication is exactly how
+             * a stale rule survives a change, so if you edit the encoder
+             * anywhere, edit it here too. */
+            {   long fb = (3 * e1) - e2;
+                fb = (fb >= 0) ? ((fb + 1) >> 1) : -(((-fb) + 1) >> 1);
+                v  = x + fb;
+            }
             if (v >= 0) s =  (v + M / 2) >> M_LOG;
             else        s = -((-v + M / 2) >> M_LOG);
             if (s >  1) { s =  1; sat = 1; }

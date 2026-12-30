@@ -6,7 +6,7 @@
 #    # Build-recipe revision.  `make version` prints it, so "which copy am I
 # running" is a one-second question rather than a guess from a line
 # number in an error message.
-RECIPE_REV = 2026-10-02e  (python analyser; block capture, census, --params)
+RECIPE_REV = 2026-10-15k  (v7.4: band-integrated floor in the Octave analyser)
 
 DEVICE = GW2AR-LV18QN88C8/I7
 #    FAMILY = GW2A-18C           (NOT GW2AR-18C; the wrong one silently
@@ -34,7 +34,7 @@ DEVICE = GW2AR-LV18QN88C8/I7
 # Build-recipe revision.  `make version` prints it, so "which copy am I
 # running" is a one-second question rather than a guess from a line
 # number in an error message.
-RECIPE_REV = 2026-10-02e  (python analyser; block capture, census, --params)
+RECIPE_REV = 2026-10-15k  (v7.4: band-integrated floor in the Octave analyser)
 
 DEVICE = GW2AR-LV18QN88C8/I7
 FAMILY = GW2A-18C
@@ -238,10 +238,7 @@ sim-params: $(GOLD_SIM)
 # Full probe record at the hardware parameters, for the side-by-side
 # comparison in `make spectrum`.  Columns:
 #   step symV aV fV symD aD fD
-ref: $(GOLD_HW)
-	$(GOLD_HW) $(BUILD)/ref_probe.txt $(BUILD)/ref_snapshot.txt - \
-	  | tee $(BUILD)/ref_report.txt
-	@echo "wrote $(BUILD)/ref_probe.txt"
+ref: $(BUILD)/ref_probe.txt
 
 # --------------------------------------------------------------------
 #  Verification -- four layers, increasing scope.  The first two need
@@ -365,8 +362,18 @@ spectrum:
 # files and should agree; use whichever you prefer.
 #   make thg                analyse fpga1d_state.txt
 #   make thg IN=other.txt   analyse another capture
-thg:
+thg: $(BUILD)/ref_probe.txt
 	python3 host/thg_analyse.py $(IN)
+
+# The float reference the hardware figure is compared against.  This is
+# a FILE rule, not the phony `ref`, so that `make thg` cannot silently
+# produce a figure with the reference curve missing -- which is exactly
+# how a wrong figure reaches a paper.  It runs the full solve, so it is
+# slow the first time and free thereafter.
+$(BUILD)/ref_probe.txt: $(GOLD_HW)
+	$(GOLD_HW) $@ $(BUILD)/ref_snapshot.txt - \
+	  | tee $(BUILD)/ref_report.txt
+	@echo "wrote $@"
 
 # --------------------------------------------------------------------
 #  Convergence in the Courant number, in the golden model.

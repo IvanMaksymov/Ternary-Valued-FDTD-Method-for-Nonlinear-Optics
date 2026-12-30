@@ -17,15 +17,94 @@ question: **can a two-bit field variable carry nonlinear optics**, where
 the answer is not a wave amplitude but a conversion efficiency between
 frequencies that the scheme itself must generate.
 
+## v7 — the encoder feedback is now symmetric
+
+The encoder's feedback divide-by-two used a bare arithmetic shift,
+`(3*e1 - e2) >> 1`, which floors toward minus infinity. That made the
+encoder asymmetric under `x -> -x` by one state unit whenever
+`3*e1 - e2` is odd. Because the state accumulator is **never drained**,
+that one-unit asymmetry does not average away: it integrates into a DC
+offset on the state, and a DC offset mixes with the pump through the
+Kerr term to put a *deterministic* line in the even-harmonic bins — the
+very bins this scheme uses as its symmetry check.
+
+Replacing it with the symmetric rounded shift `srs(.,1)` — the helper
+the project already used everywhere else — at S = 1/256, 800,000 steps:
+
+| | v6 (floor) | v7 (symmetric) |
+|---|---|---|
+| DC offset on the state | +1.72e-3 A | −5.35e-4 A |
+| 2f0 suppression | 45.9 dB | **61.1 dB** |
+| 4f0 suppression | 50.8 dB | **64.2 dB** |
+| 6f0 suppression | 57.3 dB | **76.7 dB** |
+| THG ratio ternary/float | 0.9968 | 0.9906 |
+| saturation / anti-windup / ROM clip | 0 / 0 / 0 | 0 / 0 / 0 |
+
+Changed in **four** places, which must agree or the streams diverge:
+`golden/fdtd1d_golden.c` (`tern_encode`), `rtl/tern_encode.v` (the `fb`
+network), `golden/fsm_check.py` (the replay), and
+`golden/enc_vectors.c` (the directed-vector generator, which duplicates
+the encoder arithmetic so it can be built without the solver). v7.0
+missed the last of these and `make sim-enc` failed with 4144 of 19683
+vectors mismatched -- correct RTL against stale expected values. The
+count reconciles exactly: 9504 vectors have odd `3*e1 - e2`, of which
+5360 have the one-unit difference absorbed by the anti-windup clamp at
++/-2M, leaving 4144 visible.
+
+`sim-enc`, `sim-fsm`, `sim-core` and `sim-frame` all pass bit-exact.
+
+The residual −5.35e-4 DC is **not** removed by this fix, so the even
+bins still are not a pure quantisation floor. The remaining offset is
+most likely charge injected during the octave-staircase turn-on and
+then held forever by the undrained accumulator; that is a property of
+the scheme, not a rounding bug. Treat the even bins as a bound on the
+total departure from odd symmetry.
+
+## v7.3 -- the analysis window is snapped to whole source periods
+
+All three analysers (`host/plot_thg.py`, `host/thg_analyse.py`,
+`host/fdtd1d_spectrum.m`) now truncate the record to a whole number of
+source periods after the transient cut, so the harmonic lines land
+exactly on FFT bins.
+
+Without it the nearest-bin reading loses a different amount of
+amplitude at each harmonic, and the reported conversion efficiency
+depends on the window. Measured at S = 1/256 on identical data:
+
+| window | periods | THG ternary | float | ratio |
+|---|---|---|---|---|
+| unsnapped (plot_thg cut) | 32.328 | 18.25 % | 18.50 % | 0.9863 |
+| unsnapped (thg_analyse cut) | 32.270 | 17.43 % | 17.67 % | 0.9865 |
+| **snapped** | **32.000** | **17.02 %** | **17.26 %** | **0.9863** |
+
+A 0.058-period difference in window length moved the answer by 4.7 %.
+Snapped, the two scripts agree exactly, and the result no longer
+depends on the window function either (17.02 % Hann against 17.09 %
+rectangular, where unsnapped they differed by 9 %). The ratio was
+robust throughout -- it is the absolute efficiency that was not.
+
+## v7.4 -- both analysers use the same noise metric
+
+`host/fdtd1d_spectrum.m` measured the even-harmonic floor as the worst
+single FFT bin, while `host/plot_thg.py` and `host/thg_analyse.py`
+integrated over a band of fixed physical width. The two therefore
+disagreed on the margin: 43.9 dB against 40.2 dB for the same capture.
+The Octave script now uses the band integral too, so all three agree.
+
+A single bin is the wrong measure of a broadband floor: in the coherent
+normalisation these scripts use, per-bin amplitude falls as 1/sqrt(N),
+so a longer record reports a quieter floor for no physical reason. That
+artefact has already inverted a conclusion once in this project.
+
 ## The result
 
 | | |
 |---|---|
-| Third-harmonic conversion efficiency | **18.31 %** ternary vs **18.50 %** floating-point — ratio **0.990** |
+| Third-harmonic conversion efficiency | **17.02 %** ternary vs **17.26 %** floating-point — ratio **0.986** |
 | Fifth harmonic (cascaded four-wave mixing) | present, and converging to the reference |
-| Second, fourth, sixth harmonics | **forbidden by centrosymmetry, and empty** — this is a free correctness check, see below |
-| Third-harmonic margin over the quantisation floor | 32.3 dB at the operating point |
-| Pump amplitude error | ∝ $S^{1.20}$ over a factor of 16 in the Courant number |
+| Second, fourth, sixth harmonics | **forbidden by centrosymmetry** — what remains there measures the departure from exact odd symmetry, a free correctness check, see below |
+| Third-harmonic margin over the quantisation floor | 40.8 +/- 0.3 dB at the operating point |
+| Pump amplitude error | ∝ $S^{1.11}$ over a factor of 8 in the Courant number |
 | Encoder saturation / anti-windup over 800,000 steps | **0 / 0** |
 | Multipliers | **0** — `yosys -nodsp`, and `golden/dsp_census.py` fails the build on any DSP *instance* |
 

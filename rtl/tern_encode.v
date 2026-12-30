@@ -16,13 +16,19 @@
 //   round/M  ->  add M/2, then arithmetic right shift by M_LOG
 //   s*M      ->  a three-way select between +M, 0 and -M
 //
-// The divide by two is an arithmetic shift, so it floors toward minus
-// infinity rather than truncating toward zero.  The C golden model
-// uses C's `>>` on a signed value, which gcc also implements as an
-// arithmetic shift, so the two agree bit for bit on negative operands.
-// This matters: the realised feedback coefficients differ from exactly
-// 3/2 and -1/2 by at most one fixed-point unit, and the reference must
-// make the SAME one-unit choice or the streams diverge.
+// The divide by two is a SYMMETRIC rounded shift, not a bare arithmetic
+// shift.  A bare shift floors toward minus infinity, so the encoder
+// would not satisfy s(-x) = -s(x) exactly: for odd (3e1 - e2) the
+// positive and negative branches differ by one state unit.  Because the
+// state accumulator is never drained, that one-unit asymmetry does not
+// average away -- it integrates into a DC offset on the state, which
+// then mixes with the pump through the Kerr term and places a
+// deterministic line in the even-harmonic bins.  Those bins are the
+// scheme's own symmetry check, so an artefact there is expensive: in
+// the 1D nonlinear test the bare shift costs about 15 dB of
+// second-harmonic suppression.  The C golden model makes the identical
+// choice via its srs() helper; the two must agree bit for bit on
+// negative operands or the streams diverge.
 //
 // W must be wide enough to hold +/-2M (the anti-windup bound) with a
 // sign bit, i.e. W >= M_LOG + 3.
@@ -52,9 +58,15 @@ module tern_encode #(
     wire signed [WI-1:0] e1e = {{(WI-W){e1[W-1]}}, e1};
     wire signed [WI-1:0] e2e = {{(WI-W){e2[W-1]}}, e2};
 
-    // (3*e1 - e2) >>> 1, with 3*e1 written as a shift plus an add
+    // (3*e1 - e2) / 2, with 3*e1 written as a shift plus an add and the
+    // halving done as a SYMMETRIC rounded shift: negate, shift, negate
+    // back, so that the operand of >>> is never negative.  See the note
+    // above on why flooring here is not acceptable.
     wire signed [WI-1:0] three_e1 = (e1e <<< 1) + e1e;
-    wire signed [WI-1:0] fb       = (three_e1 - e2e) >>> 1;
+    wire signed [WI-1:0] fbnum    = three_e1 - e2e;
+    wire signed [WI-1:0] fbmag    = fbnum[WI-1] ? -fbnum : fbnum;
+    wire signed [WI-1:0] fbq      = (fbmag + 1) >>> 1;
+    wire signed [WI-1:0] fb       = fbnum[WI-1] ? -fbq : fbq;
 
     wire signed [WI-1:0] v = xe + fb;
 

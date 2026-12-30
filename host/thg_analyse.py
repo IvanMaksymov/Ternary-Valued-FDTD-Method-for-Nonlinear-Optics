@@ -103,7 +103,12 @@ def main():
 
     nz = int(np.argmax(state != 0)) if np.any(state != 0) else arrive
     cut = min(nz + transit, max(ntot // 2, 0))
-    x = state[cut:]
+    # snap to a whole number of source periods -- see the note in
+    # host/plot_thg.py: an unsnapped window makes the reported harmonic
+    # amplitudes depend on the window length and on the window function.
+    spp = int(round(lam / S))
+    nwin = ((ntot - cut) // spp) * spp
+    x = state[cut:cut + nwin] if nwin >= spp else state[cut:]
     n = len(x)
     if n < 64:
         sys.exit("nothing left after the transient cut")
@@ -138,6 +143,17 @@ def main():
 
     # ---- the float reference, if the golden model wrote one ----
     ref = None
+    if not os.path.exists("build/ref_probe.txt"):
+        print("\n" + "!" * 62)
+        print("  build/ref_probe.txt is MISSING.  The floating-point")
+        print("  reference will be absent from the printed table AND")
+        print("  from doc/thg_hardware.*, which then shows the capture")
+        print("  alone with nothing to compare it against.  Run")
+        print("      make ref")
+        print("  and repeat.  `make thg` now depends on it, so you")
+        print("  should not see this unless the file was deleted by")
+        print("  hand mid-build.")
+        print("!" * 62 + "\n")
     if os.path.exists("build/ref_probe.txt"):
         R = np.loadtxt("build/ref_probe.txt")
         if R.ndim == 2 and R.shape[1] >= 7 and len(R) > cut + 64:
@@ -172,9 +188,12 @@ def main():
               " side-by-side comparison)")
 
     floor = max(band(2), band(4), band(6))
-    print("\n  EVEN-HARMONIC CHECK -- chi(3) is centrosymmetric, so these")
-    print("  bins must be empty; whatever is in them is the quantisation")
-    print("  floor, integrated over a band of fixed physical width.")
+    print("\n  EVEN-HARMONIC CHECK -- chi(3) is centrosymmetric and the")
+    print("  ROM address is |a|, so these bins carry no signal; what is")
+    print("  in them measures the residual departure from odd symmetry")
+    print("  -- the quantisation floor together with the small DC offset")
+    print("  held by the undrained accumulator -- integrated over a band")
+    print("  of fixed physical width.")
     print(f"    worst even band     {floor:.4e}  "
           f"= {100*floor/amp[0]:.3f} % of the pump")
     print(f"    third harmonic      {amp[2]:.4e}  "

@@ -294,7 +294,17 @@ static void csd_emit(FILE *f, const char *name, const csd_t *c)
 static inline int tern_encode(long x, long *e1, long *e2)
 {
     long v, s;
-    v = x + (((3 * (*e1)) - (*e2)) >> 1);
+    /* The feedback divide by two uses the SYMMETRIC rounded shift, not
+     * a bare `>>`.  An arithmetic shift floors toward minus infinity,
+     * which makes the encoder asymmetric under x -> -x by one state
+     * unit whenever (3e1 - e2) is odd.  The accumulator is never
+     * drained, so that one-unit asymmetry integrates into a DC offset
+     * on the state, and a DC offset mixes with the pump through the
+     * Kerr term to put a deterministic line in the even-harmonic bins
+     * -- the very bins the scheme uses as a symmetry check.  srs()
+     * keeps s(-x) = -s(x) exactly.  See the note in tern_encode.v: the
+     * RTL must make the identical choice or the streams diverge. */
+    v = x + srs((3 * (*e1)) - (*e2), 1);
     TRACK(max_abs_v, v);
     if (v >= 0) s =  (v + M / 2) >> M_LOG;
     else        s = -((-v + M / 2) >> M_LOG);

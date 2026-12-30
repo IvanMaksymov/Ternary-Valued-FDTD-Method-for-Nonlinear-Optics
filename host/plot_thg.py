@@ -126,9 +126,24 @@ def load_sweep():
                   f"{0 if d.ndim < 2 else d.shape[1]}")
             continue
         cut = transient_cut(par, len(d))
-        tern = d[cut:, 5] / par["M"]            # aE at the dielectric probe
-        ref = d[cut:, 6]                        # float E at the same cell
         lam = par["LAMBDA"]
+        # SNAP THE WINDOW TO A WHOLE NUMBER OF SOURCE PERIODS.  Without
+        # this the harmonic lines do not land on FFT bins and the
+        # nearest-bin reading loses a different amount of amplitude at
+        # each harmonic (scalloping).  Measured on this build at
+        # S = 1/256: a window of 32.328 periods reported the third
+        # harmonic as 18.25 % and one of 32.270 periods as 17.43 %, for
+        # the same data; snapped to 32.000 both give 17.02 %, and the
+        # answer then no longer depends on the window function either
+        # (17.02 % Hann against 17.09 % rectangular).  lam/S is an exact
+        # integer because LAMBDA is constrained to a power of two.
+        spp = int(round(lam / par["S"]))
+        nwin = ((len(d) - cut) // spp) * spp
+        if nwin < spp:
+            print(f"  skipping {f}: under one source period after the cut")
+            continue
+        tern = d[cut:cut + nwin, 5] / par["M"]  # aE at the dielectric probe
+        ref = d[cut:cut + nwin, 6]              # float E at the same cell
         at, fr, Xt = harmonics(tern, par["S"], lam)
         ar, frr, Xr = harmonics(ref, par["S"], lam)
         # the quantisation floor, read in the bins physics must leave
