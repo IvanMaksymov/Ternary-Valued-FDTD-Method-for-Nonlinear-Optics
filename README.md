@@ -9,13 +9,48 @@ and two bits of inter-cell communication per field component**.
 Tang Nano 20K (Gowin GW2AR-18C), built with the open-source flow:
 yosys → nextpnr-himbaechel → Apicula → openFPGALoader.
 
-![third-harmonic generation](doc/thg_convergence.png)
+![error budget](doc/fig_budget.png)
 
 This is the companion to the 2D linear core: https://github.com/IvanMaksymov/ternary-fdtd-FPGA. That one answered *does the
 scheme propagate a wave at all in hardware*. This one asks the harder
 question: **can a two-bit field variable carry nonlinear optics**, where
 the answer is not a wave amplitude but a conversion efficiency between
 frequencies that the scheme itself must generate.
+
+## v8 — revision: error budget and a fixed-point baseline
+
+Prompted by peer review. Two claims of v7 are withdrawn: the **optimum
+Courant number** (the 3f₀ margin turns out to depend on the encoder seed
+by up to 23 dB) and the attribution of the pump error to the **lagging
+Kerr index** (the reference shares that update, so it cancels). What
+replaces them is in [What sets the accuracy](#what-sets-the-accuracy-v8-revision)
+below. New in v8:
+
+- `make revision` — every run of the error budget (seeds, β = 0, the
+  shared-table control, M = 2²⁰, DC injection, fixed-point baseline) and
+  its tables. About 25 min on two cores.
+- `make sim-core-fixed` — the conventional fixed-point variant of the
+  core (`-DFDTD_FIXED`), bit-exact against the C model.
+- `make fixed-compare`, `make fixed-pnr` — the ternary core against the
+  fixed-point one on the same device, without and with DSP blocks.
+- `make figures` — the data figures, `doc/thg_hardware.pdf` and
+  `doc/fig_budget.pdf`.
+
+The default build is unchanged: its probe and dump files are
+byte-identical to v7.4. The resource comparison (post-route, GW2AR-18C):
+
+| | ternary | fixed point, no DSP | fixed point, DSP |
+|---|---|---|---|
+| LUT4 | 2075 | 3861 | 2503 |
+| flip-flops | 1057 | 751 | 751 |
+| block RAM | 9 | 3 | 3 |
+| hard multipliers | 0 | 0 | 3 |
+| F_max | 126 MHz | 118 MHz | 138 MHz |
+
+The ternary core removes every multiplier and 46 % of the logic of a
+fixed-point core whose multiplier is built from LUTs. It costs three
+times the block RAM, and the fixed-point solver reaches comparable
+accuracy with 256 times fewer time steps.
 
 ## v7 — the encoder feedback is now symmetric
 
@@ -359,14 +394,18 @@ make thg          # harmonic analysis (Python; tested without a board)
 make spectrum     # the same, in Octave
 ```
 
-and for the figure:
+and for the paper's figures and tables:
 
 ```bash
-make sweep-c      # the S-sweep in the C model
-make params       # restore the hardware parameter set afterwards
-make thg-figure
-make thg-figure HW=fpga1d_state.txt   # overlay the hardware capture
+make revision                     # error-budget runs and tables (~25 min)
+make figures IN=fpga1d_state.txt  # doc/thg_hardware.pdf, doc/fig_budget.pdf
+make fixed-compare                # resource table: ternary vs fixed point
+make fixed-pnr                    # fixed point + DSP, post-route
 ```
+
+The original four-point sweep figure, `doc/thg_convergence.pdf`, is
+still produced by `make sweep-c` then `make thg-figure`, but it
+illustrates the withdrawn optimum and is superseded by `fig_budget`.
 
 `make diag` is not optional after a change to the build. A source stuck
 at a constant drives the field one way for ever, the encoder never has
