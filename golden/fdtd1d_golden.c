@@ -78,6 +78,30 @@
 #include <math.h>
 #include <stdint.h>
 
+/* ---------------- revision experiments (all off by default) --------
+ * None of these changes the shipped computation unless defined.
+ *
+ *  -DFIXED_BASELINE  also run a CONVENTIONAL fixed-point solver on the
+ *                    same grid: full state words exchanged between
+ *                    cells and one genuine product per E update,
+ *                        xH[i] += srs(xE[i+1]-xE[i], M_LOG-MC_LOG)
+ *                        xE[i] += srs(C(|xE|) * (xH[i]-xH[i-1]), M_LOG)
+ *                    with the SAME coefficient ROM, source and Mur
+ *                    chains as the ternary solver.  Its probe value is
+ *                    appended as an 8th column of the probe record.
+ *                    With -DFIXED_DUMP the per-step dump carries the
+ *                    fixed-point state instead of the ternary one, which
+ *                    is what the FDTD_FIXED variant of the RTL is
+ *                    checked against (`make sim-core-fixed`).
+ *  -DBETA_NUM=0      the linear control (beta = 0).
+ *  -DFLOAT_ROM       the float reference reads its Kerr index from the
+ *                    same 64-bucket table as the ternary ROM.
+ *  -DFLOAT_DC=D      start the float reference with a uniform static
+ *                    field D (units of A): the DC-injection test.
+ *  -DESEED=k         start every encoder from a seeded pseudo-random
+ *                    error state, changing the dither, not the physics.
+ * ------------------------------------------------------------------ */
+
 /* ---------------- geometry ---------------- */
 #ifndef NX
 #define NX 512                  /* cells; power of two for bit-concat addressing */
@@ -390,6 +414,9 @@ static long e1E[NX], e2E[NX], e1H[NX], e2H[NX];
 static unsigned char mat[NX];           /* 0 vacuum, 1 dielectric */
 
 static double fE[NX], fH[NX];           /* floating-point reference */
+#ifdef FIXED_BASELINE
+static long xE[NX], xH[NX];             /* conventional fixed point */
+#endif
 
 /* ====================================================================
  * generated build files
@@ -488,7 +515,9 @@ int main(int argc, char **argv)
     long aE0_prev = 0, aE1_prev = 0, aEn_prev = 0, aEn1_prev = 0;
     double fE0_prev = 0, fE1_prev = 0, fEn_prev = 0, fEn1_prev = 0;
 
-    if (argc > 1 && strcmp(argv[1], "-")) {
+    /* "--params" is a mode, not a file name: opening it here used to
+     * leave an empty file called --params in the working directory. */
+    if (argc > 1 && strcmp(argv[1], "-") && strcmp(argv[1], "--params")) {
         fp = fopen(argv[1], "w"); if (!fp) { perror("open"); return 1; } }
     if (argc > 2 && strcmp(argv[2], "-")) {
         pf = fopen(argv[2], "w"); if (!pf) { perror("open"); return 1; } }
@@ -577,8 +606,25 @@ int main(int argc, char **argv)
     memset(e1E,0,sizeof e1E); memset(e2E,0,sizeof e2E);
     memset(e1H,0,sizeof e1H); memset(e2H,0,sizeof e2H);
     memset(fE,0,sizeof fE);   memset(fH,0,sizeof fH);
+#ifdef FIXED_BASELINE
+    memset(xE,0,sizeof xE);   memset(xH,0,sizeof xH);
+#endif
 
     for (i = 0; i < NX; i++) mat[i] = (i >= XI) ? 1 : 0;
+#ifdef FLOAT_DC
+    for (i = 0; i < NX; i++) fE[i] = (FLOAT_DC);
+#endif
+#ifdef ESEED
+    {   unsigned long long z = 0x9E3779B97F4A7C15ULL * (unsigned long long)(ESEED);
+        for (i = 0; i < NX; i++) {
+            z ^= z << 13; z ^= z >> 7; z ^= z << 17;
+            e1E[i] = (long)(z % (unsigned long long)M) - M/2;
+            z ^= z << 13; z ^= z >> 7; z ^= z << 17;
+            e1H[i] = (long)(z % (unsigned long long)M) - M/2;
+            e2E[i] = e1E[i]; e2H[i] = e1H[i];
+        }
+    }
+#endif
 
     for (n = 0; n < NSTEP; n++) {
 
@@ -602,12 +648,19 @@ int main(int argc, char **argv)
             sH[i] = (signed char)tern_encode(aH[i], &e1H[i], &e2H[i]);
 
             fH[i] += S_REAL * (fE[i+1] - fE[i]);
+#ifdef FIXED_BASELINE
+            xH[i] += srs(xE[i+1] - xE[i], M_LOG - MC_LOG);
+#endif
         }
 
         /* ---- E sweep:  aE[i] += C(mat,|aE|) * (sH[i] - sH[i-1]) ---- */
         aE0_prev  = aE[0];     aE1_prev  = aE[1];
         aEn_prev  = aE[NX-1];  aEn1_prev = aE[NX-2];
         fE0_prev  = fE[0];     fE1_prev  = fE[1];
+#ifdef FIXED_BASELINE
+        long xE0_prev = xE[0], xE1_prev = xE[1];
+        long xEn_prev = xE[NX-1], xEn1_prev = xE[NX-2];
+#endif
         fEn_prev  = fE[NX-1];  fEn1_prev = fE[NX-2];
 
         for (i = 1; i < NX - 1; i++) {
@@ -619,8 +672,22 @@ int main(int argc, char **argv)
             TRACK(max_abs_a, aE[i]);
             sE[i] = (signed char)tern_encode(aE[i], &e1E[i], &e2E[i]);
 
+#ifdef FIXED_BASELINE
+            {   long cx = rom[mat[i]][nl_index(xE[i])];  /* same ROM, same lag */
+                xE[i] += srs(cx * (xH[i] - xH[i-1]), M_LOG);   /* the multiply */
+                if (i == SRC_X) xE[i] += src_i;
+            }
+#endif
             {   double u  = fE[i];
+#ifdef FLOAT_ROM
+                double ee;
+                if (mat[i]) { int k = (int)(fabs(u) * NL_N);
+                              if (k >= NL_N) k = NL_N - 1;
+                              ee = eps_realised[1][k]; }
+                else ee = 1.0;
+#else
                 double ee = mat[i] ? eps_r * (1.0 + beta * u * u) : 1.0;
+#endif
                 fE[i] += (S_REAL / ee) * (fH[i] - fH[i-1]);
                 if (i == SRC_X) fE[i] += (double)src_i / M;
             }
@@ -644,6 +711,10 @@ int main(int argc, char **argv)
             TRACK(max_abs_a, aE[0]);  TRACK(max_abs_a, aE[NX-1]);
         }
 #endif
+#ifdef FIXED_BASELINE
+        xE[0]    = xE1_prev  + csd_apply(&murL, xE[1]    - xE0_prev);
+        xE[NX-1] = xEn1_prev + csd_apply(&murR, xE[NX-2] - xEn_prev);
+#endif
         fE[0]    = fE1_prev  + murL_exact * (fE[1]    - fE0_prev);
         fE[NX-1] = fEn1_prev + murR_exact * (fE[NX-2] - fEn_prev);
 
@@ -651,15 +722,30 @@ int main(int argc, char **argv)
         sE[NX-1] = (signed char)tern_encode(aE[NX-1], &e1E[NX-1], &e2E[NX-1]);
 
         /* ---- probe record ---- */
-        if (fp)
+        if (fp) {
+#ifdef FIXED_BASELINE
+            fprintf(fp, "%ld %d %ld %.10f %d %ld %.10f %ld\n", n,
+                    sE[PROBE_V], aE[PROBE_V], fE[PROBE_V],
+                    sE[PROBE_D], aE[PROBE_D], fE[PROBE_D], xE[PROBE_D]);
+#else
             fprintf(fp, "%ld %d %ld %.10f %d %ld %.10f\n", n,
                     sE[PROBE_V], aE[PROBE_V], fE[PROBE_V],
                     sE[PROBE_D], aE[PROBE_D], fE[PROBE_D]);
+#endif
+        }
 
         /* ---- per-step full dump, for bit-exact RTL comparison ---- */
         if (df) {
+#if defined(FIXED_DUMP) && !defined(FIXED_BASELINE)
+#error "FIXED_DUMP needs FIXED_BASELINE"
+#endif
+#ifdef FIXED_DUMP
+            fprintf(df, "%ld %ld %d %ld %d %ld\n", n, (long)src_i,
+                    0, xE[PROBE_D], 0, xH[PROBE_D]);
+#else
             fprintf(df, "%ld %ld %d %ld %d %ld\n", n, (long)src_i,
                     sE[PROBE_D], aE[PROBE_D], sH[PROBE_D], aH[PROBE_D]);
+#endif
         }
     }
 

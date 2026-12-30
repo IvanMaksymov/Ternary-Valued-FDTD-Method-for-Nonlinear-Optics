@@ -23,7 +23,15 @@
 // ====================================================================
 
 `timescale 1ns/1ps
+// -DFDTD_FIXED checks the conventional fixed-point variant instead, against
+// the reference built with -DFIXED_BASELINE -DFIXED_DUMP (make sim-core-fixed).
+`ifdef FDTD_FIXED
+`include "build/simfix/params.vh"
+`define TB_DUMP "build/simfix/golden_dump.txt"
+`else
 `include "build/sim/params.vh"
+`define TB_DUMP "build/sim/golden_dump.txt"
+`endif
 
 module tb_fdtd1d_core;
 
@@ -73,9 +81,9 @@ module tb_fdtd1d_core;
     integer nnz       = 0;          // non-zero probe samples seen
 
     initial begin
-        fd = $fopen("build/sim/golden_dump.txt", "r");
+        fd = $fopen(`TB_DUMP, "r");
         if (fd == 0) begin
-            $display("FAIL: cannot open build/sim/golden_dump.txt");
+            $display("FAIL: cannot open %s", `TB_DUMP);
             $finish;
         end
 

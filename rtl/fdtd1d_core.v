@@ -58,6 +58,18 @@
 //     cannot disagree.
 //
 // --------------------------------------------------------------------
+// THE FIXED-POINT BASELINE (`define FDTD_FIXED, `make fixed-compare`).
+// The same FSM, memories, ROMs, source and Mur walls, but the
+// conventional arithmetic: cells exchange their full W-bit state words
+// instead of two-bit symbols, there is no encoder, and the E update is
+// a genuine product of two run-time operands,
+//     aH[i] += srs(aE[i+1] - aE[i], M_LOG-MC_LOG)
+//     aE[i] += srs(C(|aE[i]|) * (aH[i] - aH[i-1]), M_LOG)
+// It exists so that the ternary datapath can be compared with the
+// design it replaces, on the same device and in the same tools, and it
+// is checked bit for bit against golden/fdtd1d_golden.c built with
+// -DFIXED_BASELINE -DFIXED_DUMP (`make sim-core-fixed`).
+// --------------------------------------------------------------------
 // WHY THE ADDRESS ARITHMETIC IS WRITTEN THE WAY IT IS.  NX must be a
 // power of two so that nothing in the address path needs a multiply.
 // The sweeps keep i <= NX-2 (H) and 1 <= i <= NX-2 (E), so the i+1 and
@@ -315,6 +327,18 @@ module fdtd1d_core #(
     reg signed [1:0]   se_cur, se_nxt, sh_cur, sh_prv;
     reg signed [W-1:0] ah, ae, e1h, e2h, e1e, e2e;
     reg signed [W-1:0] axh, axe;
+`ifdef FDTD_FIXED
+    // neighbour WORDS, which is what the conventional scheme exchanges
+    reg signed [W-1:0] ae_cur, ae_nxt, ah_cur, ah_prv;
+    localparam integer PW = CW + W + 2;     // the product's width
+    wire signed [W:0]    dE_fix = $signed({ae_nxt[W-1], ae_nxt})
+                                - $signed({ae_cur[W-1], ae_cur});
+    wire signed [W:0]    dH_fix = $signed({ah_cur[W-1], ah_cur})
+                                - $signed({ah_prv[W-1], ah_prv});
+    // THE MULTIPLY.  Both operands are run-time values: C comes from the
+    // Kerr ROM, addressed by this cell's own field, and dH from memory.
+    wire signed [PW-1:0] prod_fix = $signed({1'b0, q_rom}) * dH_fix;
+`endif
 
     // boundary history
     reg signed [W-1:0] aE0_prev, aE1_prev, aEn_prev, aEn1_prev;
@@ -439,31 +463,54 @@ module fdtd1d_core #(
 
             // ================= H sweep, i = 0 .. NX-2 =================
             S_HA: begin
+`ifdef FDTD_FIXED
+                ra_aE  <= x;
+`endif
                 ra_sE  <= x;
                 ra_aH  <= x;
                 ra_e1H <= x;  ra_e2H <= x;
                 state  <= S_HB;
             end
+`ifdef FDTD_FIXED
+            S_HB: begin ra_aE <= x + 1'b1; state <= S_HC; end
+`else
             S_HB: begin ra_sE <= x + 1'b1; state <= S_HC; end
+`endif
             S_HC: begin
                 se_cur <= q_sE;                 // sE[i]
+`ifdef FDTD_FIXED
+                ae_cur <= q_aE;                 // aE[i]
+`endif
                 ah     <= q_aH;
                 e1h    <= q_e1H;  e2h <= q_e2H;
                 state  <= S_HD;
             end
+`ifdef FDTD_FIXED
+            S_HD: begin ae_nxt <= q_aE; state <= S_HE; end   // aE[i+1]
+            S_HE: begin
+                axh   <= ah + `SRS(dE_fix, M_LOG - MC_LOG);
+                state <= S_HW;
+            end
+`else
             S_HD: begin se_nxt <= q_sE; state <= S_HE; end   // sE[i+1]
             S_HE: begin
                 axh   <= ah + mcshift(sx(se_nxt) - sx(se_cur));
                 state <= S_HW;
             end
+`endif
             S_HW: begin
                 wa     <= x;
-                wd_sH  <= s_h;
                 wd_aH  <= axh;
-                wd_e1H <= e1n_h;  wd_e2H <= e1h;   // e2 <- old e1
                 we_h   <= 1'b1;
+`ifdef FDTD_FIXED
+                wd_sH  <= 2'sd0;
+                wd_e1H <= {W{1'b0}};  wd_e2H <= {W{1'b0}};
+`else
+                wd_sH  <= s_h;
+                wd_e1H <= e1n_h;  wd_e2H <= e1h;   // e2 <- old e1
                 nsat   <= nsat  + sat_h;
                 nwind  <= nwind + wnd_h;
+`endif
                 state  <= S_HN;
             end
             S_HN: begin
@@ -483,14 +530,24 @@ module fdtd1d_core #(
 
             // ================= E sweep, i = 1 .. NX-2 =================
             S_EA: begin
+`ifdef FDTD_FIXED
+                ra_aH  <= x;
+`endif
                 ra_sH  <= x;
                 ra_aE  <= x;
                 ra_e1E <= x;  ra_e2E <= x;
                 state  <= S_EB;
             end
+`ifdef FDTD_FIXED
+            S_EB: begin ra_aH <= x - 1'b1; state <= S_EC; end
+`else
             S_EB: begin ra_sH <= x - 1'b1; state <= S_EC; end
+`endif
             S_EC: begin
                 sh_cur <= q_sH;                 // sH[i]
+`ifdef FDTD_FIXED
+                ah_cur <= q_aH;                 // aH[i]
+`endif
                 ae     <= q_aE;
                 e1e    <= q_e1E;  e2e <= q_e2E;
                 // The ROM index comes from the state BEFORE the update,
@@ -498,9 +555,15 @@ module fdtd1d_core #(
                 ra_rom <= rom_addr(x, q_aE);
                 state  <= S_ED;
             end
+`ifdef FDTD_FIXED
+            S_ED: begin ah_prv <= q_aH; state <= S_EE; end   // aH[i-1]
+            S_EE: begin
+                axe   <= ae + `SRS(prod_fix, M_LOG)
+`else
             S_ED: begin sh_prv <= q_sH; state <= S_EE; end   // sH[i-1]
             S_EE: begin
                 axe   <= ae + cmul(q_rom, sx(sh_cur) - sx(sh_prv))
+`endif
                        + ((x == SRC_X)
                             ? $signed({{(W-16){src_val[15]}}, src_val})
                             : $signed({W{1'b0}}));
@@ -508,16 +571,25 @@ module fdtd1d_core #(
             end
             S_EW: begin
                 wa     <= x;
-                wd_sE  <= s_e;
                 wd_aE  <= axe;
-                wd_e1E <= e1n_e;  wd_e2E <= e1e;
                 we_e   <= 1'b1;
+`ifdef FDTD_FIXED
+                wd_sE  <= 2'sd0;
+                wd_e1E <= {W{1'b0}};  wd_e2E <= {W{1'b0}};
+`else
+                wd_sE  <= s_e;
+                wd_e1E <= e1n_e;  wd_e2E <= e1e;
                 nsat   <= nsat  + sat_e;
                 nwind  <= nwind + wnd_e;
+`endif
                 if (x == 1)      aE1_new  <= axe;   // for the left wall
                 if (x == NX-2)   aEn1_new <= axe;   // for the right wall
                 if (x == (probe_vac ? PROBE_V : PROBE_D)) begin
+`ifdef FDTD_FIXED
+                    probe_sym   <= 2'sd0;
+`else
                     probe_sym   <= s_e;
+`endif
                     // The full state, sign-extended to 24 bits.  |a|
                     // reaches 88064 here, which does NOT fit the 16-bit
                     // field the 2D core used, so the frame carries 24.
@@ -551,12 +623,20 @@ module fdtd1d_core #(
             end
             S_BW: begin
                 wa     <= side ? (NX-1) : 0;
+`ifdef FDTD_FIXED
+                wd_sE  <= 2'sd0;
+`else
                 wd_sE  <= s_e;
+`endif
                 wd_aE  <= axe;
-                wd_e1E <= e1n_e;  wd_e2E <= e1e;
                 we_e   <= 1'b1;
+`ifdef FDTD_FIXED
+                wd_e1E <= {W{1'b0}};  wd_e2E <= {W{1'b0}};
+`else
+                wd_e1E <= e1n_e;  wd_e2E <= e1e;
                 nsat   <= nsat  + sat_e;
                 nwind  <= nwind + wnd_e;
+`endif
                 if (side) state <= S_EMIT;
                 else begin side <= 1'b1; state <= S_BA; end
             end

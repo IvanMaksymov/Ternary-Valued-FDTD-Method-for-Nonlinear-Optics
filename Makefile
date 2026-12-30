@@ -6,7 +6,7 @@
 #    # Build-recipe revision.  `make version` prints it, so "which copy am I
 # running" is a one-second question rather than a guess from a line
 # number in an error message.
-RECIPE_REV = 2026-10-15k  (v7.4: band-integrated floor in the Octave analyser)
+RECIPE_REV = 2026-12-30a  (v8: revision -- fixed-point baseline, error-budget runs)
 
 DEVICE = GW2AR-LV18QN88C8/I7
 #    FAMILY = GW2A-18C           (NOT GW2AR-18C; the wrong one silently
@@ -34,7 +34,7 @@ DEVICE = GW2AR-LV18QN88C8/I7
 # Build-recipe revision.  `make version` prints it, so "which copy am I
 # running" is a one-second question rather than a guess from a line
 # number in an error message.
-RECIPE_REV = 2026-10-15k  (v7.4: band-integrated floor in the Octave analyser)
+RECIPE_REV = 2026-12-30a  (v8: revision -- fixed-point baseline, error-budget runs)
 
 DEVICE = GW2AR-LV18QN88C8/I7
 FAMILY = GW2A-18C
@@ -153,7 +153,9 @@ SDC = constr/tangnano20k.sdc
 
 .PHONY: version warnings all help sim sim-enc sim-fsm sim-core sim-frame params sim-params \
         ref flash flash-persist capture capture-vac diag raw raw-diag \
-        spectrum thg sweep-c thg-figure sweep clean
+        spectrum thg sweep-c thg-figure sweep clean \
+        sim-params-fixed sim-core-fixed fixed-compare fixed-pnr \
+        revision revision-tables figures
 
 # Every warning the toolchain emitted, from the logs the build keeps.
 # Synthesis warnings scroll past in a wall of output and are then gone;
@@ -188,6 +190,9 @@ help:
 	@echo "build:        all flash flash-persist"
 	@echo "board:        diag raw raw-diag capture capture-vac"
 	@echo "analysis:     spectrum thg ref sweep-c thg-figure sweep"
+	@echo "baseline:     sim-core-fixed fixed-compare fixed-pnr"
+	@echo "revision:     revision (runs, ~25 min) revision-tables"
+	@echo "figures:      figures (the paper's data figures, into doc/)"
 
 all: $(BUILD)/$(TOP).fs
 
@@ -269,6 +274,26 @@ sim-core: sim-params
 	         sim/tb_fdtd1d_core.v rtl/fdtd1d_core.v rtl/tern_encode.v
 	vvp $(BUILD)/sim_core.out
 
+# 3b. The conventional fixed-point baseline (rtl/fdtd1d_core.v built with
+#     -DFDTD_FIXED), RTL against C, bit-exact, on the same small grid.
+SIMFIX   = build/simfix
+GOLD_FIX = $(SIMFIX)/gold_fix_$(SIM_NX)_$(SIM_M_LOG)_$(SIM_MC_LOG)_$(SIM_LAMBDA)_$(SIM_NSTEP)
+
+$(SIMFIX):
+	mkdir -p $@
+
+$(GOLD_FIX): $(GOLDSRC) | $(SIMFIX)
+	$(CC) $(GOLDFLAGS) $(subst $(SIMB),$(SIMFIX),$(SIMDEFS)) \
+	      -DFIXED_BASELINE -DFIXED_DUMP -o $@ $< -lm
+
+sim-params-fixed: $(GOLD_FIX)
+	$(GOLD_FIX) - - $(SIMFIX)/golden_dump.txt
+
+sim-core-fixed: sim-params-fixed
+	iverilog -g2005 -I. -DFDTD_FIXED -o $(BUILD)/sim_core_fixed.out \
+	         sim/tb_fdtd1d_core.v rtl/fdtd1d_core.v rtl/tern_encode.v
+	vvp $(BUILD)/sim_core_fixed.out
+
 # 4. Framing, decoded the way the host does: one frame per step with a
 #    contiguous step byte.  A duplicated or dropped frame is invisible
 #    in the captured data -- it decodes perfectly and only the sample
@@ -307,6 +332,46 @@ $(BUILD)/$(TOP).pnr.json: $(BUILD)/$(TOP).json $(CST) $(SDC)
 
 $(BUILD)/$(TOP).fs: $(BUILD)/$(TOP).pnr.json
 	gowin_pack -d $(FAMILY) -o $(BUILD)/$(TOP).fs $(BUILD)/$(TOP).pnr.json
+
+# --------------------------------------------------------------------
+#  The ternary datapath against the conventional fixed-point one, on the
+#  same device and in the same tools.  Same FSM, memories, ROMs, source
+#  and boundaries; only the arithmetic differs (see the FDTD_FIXED note
+#  at the top of rtl/fdtd1d_core.v).  Both at the hardware parameters.
+#
+#    make fixed-compare   yosys: ternary -nodsp, fixed -nodsp, fixed + DSP
+#    make fixed-pnr       place and route the fixed + DSP variant, for
+#                         its utilisation and Fmax
+# --------------------------------------------------------------------
+FIXB = $(BUILD)/fixed
+YS_GOWIN = yosys -q -l $(FIXB)/$(1).log -p "read_verilog -I. $(2) $(RTL); \
+           synth_gowin -top $(TOP) $(3) -json $(FIXB)/$(1).json"
+
+fixed-compare: params
+	@mkdir -p $(FIXB)
+	$(call YS_GOWIN,ternary_nodsp,,-nodsp)
+	$(call YS_GOWIN,fixed_nodsp,-DFDTD_FIXED,-nodsp)
+	$(call YS_GOWIN,fixed_dsp,-DFDTD_FIXED,)
+	@echo
+	@python3 golden/gowin_census.py --header
+	@python3 golden/gowin_census.py $(FIXB)/ternary_nodsp.json "ternary (as shipped), no DSP"
+	@python3 golden/gowin_census.py $(FIXB)/fixed_nodsp.json   "fixed point, no DSP"
+	@python3 golden/gowin_census.py $(FIXB)/fixed_dsp.json     "fixed point, DSP allowed"
+	@echo
+	@echo "netlists and logs: $(FIXB)/"
+
+fixed-pnr: fixed-compare
+	nextpnr-himbaechel \
+		--log $(FIXB)/nextpnr_fixed_dsp.log \
+		--device $(DEVICE) \
+		--json $(FIXB)/fixed_dsp.json \
+		--write $(FIXB)/fixed_dsp.pnr.json \
+		--vopt family=$(FAMILY) \
+		--vopt cst=$(CST) \
+		--sdc $(SDC) \
+		--report $(FIXB)/fixed_dsp.pnr.rpt
+	@grep -E "Info: *(LUT4|DFF|ALU|BSRAM|MULT|Max frequency|Device utilisation)" \
+	     $(FIXB)/nextpnr_fixed_dsp.log | sed 's/^/   /' || true
 
 # SRAM: fast, and the device runs it immediately.  Use this while
 # iterating.  Lost on power cycle or re-enumeration -- if the board goes
@@ -405,6 +470,32 @@ sweep-c: | $(BUILD)
 	@echo "now run:  make thg-figure"
 	@echo "NOTE: params.vh now holds the LAST sweep point.  Run"
 	@echo "      'make params' before synthesising again."
+
+# --------------------------------------------------------------------
+#  The revision's error budget, in the golden model: seeds, beta = 0,
+#  the shared-table float control, M = 2^20, the DC-injection test and
+#  the conventional fixed-point baseline.  See golden/revision_runs.sh.
+# --------------------------------------------------------------------
+revision:
+	sh golden/revision_runs.sh
+	python3 host/revision_analyse.py
+
+revision-tables:
+	python3 host/revision_analyse.py
+
+# The paper's data figures, written to doc/:
+#   doc/thg_hardware.pdf  waveform and spectrum at the dielectric probe,
+#                         from the FPGA capture (IN=..., default
+#                         fpga1d_state.txt) against the float reference;
+#                         without a capture it uses the reference run's
+#                         ternary column, which is bit-identical to it
+#   doc/fig_budget.pdf    the revision's error budget (needs `make revision`)
+#   doc/thg_convergence.pdf  the original four-point sweep figure
+#                         (`make sweep-c` first; superseded by fig_budget)
+figures: $(BUILD)/ref_probe.txt
+	python3 host/plot_hardware.py $(IN)
+	@if [ -d build/rev ]; then python3 host/plot_budget.py; \
+	 else echo "skipping fig_budget: run 'make revision' first"; fi
 
 # The project figure.  Python + matplotlib rather than Octave: this one
 # reads several runs and their parameter files together, and the

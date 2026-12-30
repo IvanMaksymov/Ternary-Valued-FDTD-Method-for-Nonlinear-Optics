@@ -100,11 +100,11 @@ artefact has already inverted a conclusion once in this project.
 
 | | |
 |---|---|
-| Third-harmonic conversion efficiency | **17.02 %** ternary vs **17.26 %** floating-point — ratio **0.986** |
+| Third-harmonic conversion efficiency | **17.02 %** ternary vs **17.26 %** floating-point — ratio **0.986** (over four encoder seeds: 1.004 ± 0.018) |
 | Fifth harmonic (cascaded four-wave mixing) | present, and converging to the reference |
 | Second, fourth, sixth harmonics | **forbidden by centrosymmetry** — what remains there measures the departure from exact odd symmetry, a free correctness check, see below |
-| Third-harmonic margin over the quantisation floor | 40.8 +/- 0.3 dB at the operating point |
-| Pump amplitude error | ∝ $S^{1.11}$ over a factor of 8 in the Courant number |
+| Third-harmonic margin over the even-harmonic floor | 17.6–40.2 dB at $S=1/256$, depending on the encoder seed (see below) |
+| Pump amplitude error | +4.9 % at $S=1/256$, falling roughly in proportion to $S$; absent at $\beta=0$ |
 | Encoder saturation / anti-windup over 800,000 steps | **0 / 0** |
 | Multipliers | **0** — `yosys -nodsp`, and `golden/dsp_census.py` fails the build on any DSP *instance* |
 
@@ -113,31 +113,58 @@ Geometry: 512 cells, vacuum for $x<256$, Kerr dielectric
 $\beta=2$) beyond it, first-order Mur absorbing boundaries at both ends,
 driven at $\lambda=64$ cells by a source of amplitude $A/2$.
 
-## The one result that is new, and could not have come from the 2D work
+## What sets the accuracy (v8, revision)
 
-**There is an optimum Courant number.** In the linear 2D core, smaller
-$S$ was simply better: the error fell as $S^{0.93}$ and that was the
-whole story. Here two things move in opposite directions.
+An earlier version of this README, and of the paper, reported an
+**optimum Courant number** at $S=1/256$, chosen by the margin of the third
+harmonic over the even-harmonic floor. That claim does not survive a
+seed test and is withdrawn. Repeating every point of the sweep with the
+encoders started from four different pseudo-random error states (which
+changes the dither, not the physics) gives:
 
-- The **discretisation error** falls as $S^{1.20}$, as it should.
-- The **quantisation noise** integrated into the solution *rises* as $S$
-  falls. The state accumulators are never drained, so at constant
-  physical time $T$ there are $T/S$ steps: halving $S$ doubles the
-  number of quantisation events integrated into the same answer.
+| $S$ | THG ratio (4 seeds) | pump error | 3f₀ margin across seeds |
+|---|---|---|---|
+| 1/64 | 1.128 ± 0.006 | +26.6 % | 13.5–32.4 dB |
+| 1/128 | 1.059 ± 0.005 | +12.6 % | 20.7–31.8 dB |
+| 1/256 | 1.004 ± 0.018 | +5.5 % | **17.6–40.2 dB** |
+| 1/512 | 1.005 ± 0.001 | +2.8 % | 17.3–23.6 dB |
+| 1/1024 | 0.989 ± 0.008 | +0.8 % | 7.4–16.1 dB |
+| 1/2048 | 1.092 ± 0.002 | −0.3 % | 8.0–9.2 dB |
 
-Measured, at fixed physical time:
+The margin moves by up to 23 dB with the seed alone, so it cannot define
+an operating point. What the controls show instead
+(`make revision`, which runs `golden/revision_runs.sh` and prints every
+table with `host/revision_analyse.py`):
 
-| $S$ | OSR | pump error | in-band quantisation noise | 3f₀ margin |
-|---|---|---|---|---|
-| 1/64 | 71 | 26.6 % | 3.47 % | 15.6 dB |
-| 1/128 | 142 | 12.9 % | 1.06 % | 25.3 dB |
-| **1/256** | **284** | **5.1 %** | **0.44 %** | **32.3 dB** |
-| 1/512 | 568 | 2.8 % | 1.83 % | 20.2 dB |
-| 1/1024 | 1137 | 0.9 % | 5.73 % | 10.1 dB |
+- **The pump error is specific to the ternary arithmetic AND to the
+  nonlinearity.** At $\beta=0$ it is small and has no trend. It is
+  unchanged when the float reference reads the same 64-bucket Kerr table
+  (`-DFLOAT_ROM`), so it is not the table, and it is not the explicit
+  (lagging) Kerr update either, which the reference shares. It does not
+  change with $M$ at fixed $S$, so it is not fixed-point resolution. It
+  falls roughly in proportion to $S$.
+- **The rise at $S=1/2048$ is coefficient resolution.** $C=\mathrm{round}(MS/\varepsilon)$
+  has only about 57 levels there at $M=2^{18}$; at $M=2^{20}$ the THG
+  ratio returns from 1.092 to 0.993.
+- **The even bins are dominated by a slowly wandering DC offset of the
+  state, not by shaped quantisation noise.** A static field $D$ injected
+  into the float reference (`-DFLOAT_DC=D`) puts a line of exactly
+  $0.70\,D$ at $2f_0$. Each ternary run's own window-weighted DC, times
+  that same 0.70, predicts its measured $2f_0$ line to a median ratio of
+  1.06 (interquartile range 0.85–1.46) over 24 runs.
+- **A conventional fixed-point solver** on the same grid, with the same
+  coefficient ROM, source and boundaries but full words between cells
+  and one genuine product per update (`-DFIXED_BASELINE`), gives a THG
+  ratio of 0.997 with a pump error below 0.1 % at $S=1/2$, in 6,250
+  steps. The ternary solver needs $S\approx1/512$, 256 times as many
+  steps, for comparable THG accuracy. The ternary scheme saves
+  multipliers and inter-cell bandwidth, not steps.
 
-So the hardware runs at $S=1/256$, which is where the third harmonic
-stands furthest clear of the noise — not at the smallest $S$ the device
-could manage, which is the *worst* point of the five.
+The same fixed-point arithmetic exists as an RTL variant of the core
+(`-DFDTD_FIXED`), checked bit for bit against the C model
+(`make sim-core-fixed`) and synthesised beside the ternary design for a
+resource comparison on the same device (`make fixed-compare`,
+`make fixed-pnr`).
 
 ## The free correctness check
 
@@ -355,14 +382,20 @@ Requires `gcc`, `iverilog`, the oss-cad-suite, Octave with
 rtl/
   top_fdtd1d_hw.v    synthesis top; includes build/params.vh
   top_fdtd1d.v       UART protocol, 6-byte framing, LEDs
-  fdtd1d_core.v      the solver: memories, ROMs, FSM, Mur walls
+  fdtd1d_core.v      the solver: memories, ROMs, FSM, Mur walls;
+                     -DFDTD_FIXED builds the conventional fixed-point baseline
   tern_encode.v      the noise-shaped encoder (combinational)
   top_echo.v         bisection: UART echo only
   top_blast.v        bisection: frame sender with a timer for the solver
   uart_rx.v uart_tx.v
 sim/                 three self-checking testbenches
-golden/              C reference model, encoder vectors, FSM replay
-host/                capture, harmonic analysis, figure, raw byte dump
+golden/              C reference model, encoder vectors, FSM replay,
+                     revision_runs.sh (the error-budget runs),
+                     gowin_census.py (resource table for fixed-compare)
+host/                capture, harmonic analysis, figure, raw byte dump,
+                     revision_analyse.py (the revision's tables)
+                     plot_hardware.py, plot_budget.py (the paper's data
+                     figures; `make figures` writes both into doc/)
 constr/              pin and timing constraints
 ```
 
